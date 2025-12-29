@@ -10,6 +10,8 @@
 import subprocess
 import datetime
 import os
+import glob
+import sys
 
 class CLIPackager:
     def __init__(self):
@@ -168,6 +170,23 @@ class CLIPackager:
             print("打包流程已取消！")
             return False
         
+        # 获取当前日期（与build_pck脚本中的日期格式保持一致）
+        # 重要：必须在执行build_pck前获取，确保与build_pck生成的日期一致
+        # 按照build_pck脚本中的逻辑，根据芯片型号使用不同的日期格式
+        if cpu == "ik316":
+            # 对于ik316芯片，使用带点分隔的日期格式
+            pck_date = datetime.datetime.now().strftime("%y.%m.%d.%H.%M")
+        elif cpu == "h313":
+            # 对于h313芯片，使用带横杠分隔的日期格式
+            pck_date = datetime.datetime.now().strftime("%y-%m-%d-%H-%M")
+        elif cpu == "h616":
+            # 对于h616芯片，使用带下划线分隔的日期格式
+            pck_date = datetime.datetime.now().strftime("%y_%m_%d_%H_%M")
+        else:
+            # 其他芯片使用不带分隔符的日期格式
+            pck_date = datetime.datetime.now().strftime("%y%m%d%H%M")
+        print(f"\n当前打包日期：{pck_date} (芯片型号: {cpu})")
+        
         try:
             # 构建命令
             cmd = ["./build_pck", "-p", platform, "-c", customer, "-v", version, "-a", cpu]
@@ -209,6 +228,9 @@ class CLIPackager:
                 # 更新发布说明文件
                 if self.update_release_note_file(platform, customer, version, release_note):
                     pass
+                
+                # 上传img包到云盘
+                self.upload_to_cloud(platform, customer, version, pck_date)
                 
                 return True
             else:
@@ -259,11 +281,104 @@ class CLIPackager:
             print("更新发布说明文件时发生错误:")
             print(str(e))
             return False
-
+    
+    def upload_to_cloud(self, platform, customer, version, pck_date):
+        """使用aligo库将生成的img包上传到云盘"""
+        try:
+            # 导入aligo库，如果未安装则提示用户
+            try:
+                from aligo import Aligo
+            except ImportError:
+                print("错误：未安装aligo库，请先安装：pip install aligo")
+                return False
+            
+            # 初始化aligo客户端
+            print("初始化aligo客户端...")
+            ali = Aligo()
+            print("✅ aligo客户端初始化成功")
+            
+            # 构建本地输出目录路径
+            output_dir = os.path.join("out", platform, customer)
+            
+            # 查找本次打包生成的img文件
+            # 根据build_pck脚本的命名规则，生成的img文件名包含版本号和日期
+            # 使用在build_pck执行前生成的pck_date，确保格式一致
+            img_files = []
+            for img_file in os.listdir(output_dir):
+                if img_file.endswith(".img") and version in img_file and pck_date in img_file:
+                    img_files.append(os.path.join(output_dir, img_file))
+            
+            if not img_files:
+                print(f"未找到本次打包生成的img文件，目录：{output_dir}")
+                print(f"查找条件：包含版本号 '{version}' 和日期 '{pck_date}'")
+                print("目录中的所有img文件：")
+                for f in os.listdir(output_dir):
+                    if f.endswith(".img"):
+                        print(f"  - {f}")
+                return False
+            
+            # 构建云盘目标路径
+            cloud_path = f"/测试申请/Android12/{platform}/{customer}/{version}/"
+            
+            print(f"\n即将上传本次打包生成的img包到云盘：")
+            print(f"目标路径：{cloud_path}")
+            print(f"共找到 {len(img_files)} 个img包：")
+            for img_file in img_files:
+                img_name = os.path.basename(img_file)
+                print(f"  - 包名：{img_name}")
+                print(f"    本地路径：{img_file}")
+            
+            # 确认是否上传
+            confirm = self.get_yes_no("是否确认上传到云盘", default=True)
+            if not confirm:
+                print("取消上传")
+                return False
+            
+            print(f"\n开始上传 {len(img_files)} 个img包...")
+            
+            # 上传每个img文件
+            for idx, img_file in enumerate(img_files, 1):
+                img_name = os.path.basename(img_file)
+                print(f"\n[{idx}/{len(img_files)}] 正在上传img包：")
+                print(f"  包名：{img_name}")
+                print(f"  本地路径：{img_file}")
+                print(f"  目标路径：{os.path.join(cloud_path, img_name)}")
+                
+                # 上传文件
+                # 先检查目标目录是否存在，不存在则创建
+                parent_folder = ali.get_folder_by_path(cloud_path)
+                if not parent_folder:
+                    print(f"  创建目录：{cloud_path}")
+                    parent_folder = ali.create_folder(cloud_path)
+                
+                # 上传文件
+                result = ali.upload_file(img_file, parent_file_id=parent_folder.file_id)
+                
+                print(f"  上传结果：成功")
+                print(f"  文件ID：{result.file_id}")
+            
+            print(f"\n✅ 上传完成！共上传 {len(img_files)} 个img包到云盘")
+            print(f"📁 目标路径：{cloud_path}")
+            print(f"📦 已上传的包名列表：")
+            for img_file in img_files:
+                img_name = os.path.basename(img_file)
+                print(f"  - {img_name}")
+            
+            return True
+            
+        except Exception as e:
+            print(f"\n❌ 上传到云盘时发生错误：")
+            print(f"错误类型: {type(e).__name__}")
+            print(f"错误信息: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            return False
+    
 def main():
     """主函数"""
     packager = CLIPackager()
     
+    # 正常运行打包流程
     while True:
         success = packager.run_packaging()
         
